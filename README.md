@@ -1,5 +1,8 @@
 # OmniWM Workspace Column Mover
 
+An optional [visible Quake focus helper](docs/QUAKE_FOCUS.md) restores focus to the embedded Ghostty panel when you return to its monitor. Enable it with `./setup.sh --with-quake-focus`. It preserves the existing OmniWM monitor shortcut. The helper requires testing before activation.
+
+
 
 Press and release Right Command twice within 200 ms to open or close the window switcher. Each window has a letter shortcut centered on its preview. Empty workspaces have no letter shortcuts. Hyper+W (Ctrl+Alt+Shift+W) opens the column move panel.
 

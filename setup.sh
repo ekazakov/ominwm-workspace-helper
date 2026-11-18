@@ -3,7 +3,7 @@ set -euo pipefail
 
 usage() {
     cat <<'EOF'
-Usage: ./setup.sh [--config-dir DIRECTORY]
+Usage: ./setup.sh [--config-dir DIRECTORY] [--with-quake-focus]
 
 Install the Lua modules and connect them to Hammerspoon.
 Defaults to ~/.hammerspoon. Existing files are backed up before updating;
@@ -11,6 +11,7 @@ the separate user configuration is preserved on subsequent runs.
 
 Options:
   --config-dir DIRECTORY  Use a custom Hammerspoon configuration directory.
+  --with-quake-focus      Add the visible Quake focus helper.
   -h, --help             Show this help.
 EOF
 }
@@ -21,6 +22,7 @@ fail() {
 }
 
 config_dir="${HOME:?HOME is not set}/.hammerspoon"
+with_quake_focus=false
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --config-dir)
@@ -28,14 +30,15 @@ while [[ $# -gt 0 ]]; do
             config_dir="$2"
             shift 2
             ;;
+        --with-quake-focus) with_quake_focus=true; shift ;;
         -h|--help) usage; exit 0 ;;
         *) usage >&2; fail "Unknown argument: $1" ;;
     esac
 done
 
 source_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
-modules=(init.lua config.lua omniwm.lua normalize.lua workspace_chooser.lua icons.lua cache.lua i18n.lua canvas_picker.lua window_previews.lua double_press.lua task_output.lua)
-for file in "${modules[@]}" examples/hammerspoon-init.lua; do
+modules=(init.lua config.lua omniwm.lua normalize.lua workspace_chooser.lua icons.lua cache.lua i18n.lua canvas_picker.lua window_previews.lua double_press.lua task_output.lua quake_focus.lua)
+for file in "${modules[@]}" examples/hammerspoon-init.lua examples/quake-focus-config.lua; do
     [[ -f "$source_dir/$file" ]] || fail "Missing source file: $source_dir/$file"
 done
 
@@ -44,8 +47,9 @@ config_dir="$(cd -- "$config_dir" && pwd -P)"
 install_dir="$config_dir/omniwm-workspace-chooser"
 init_file="$config_dir/init.lua"
 user_config="$config_dir/omniwm-workspace-chooser-config.lua"
+quake_config="$config_dir/omniwm-quake-focus-config.lua"
 
-for file in "$init_file" "$user_config"; do
+for file in "$init_file" "$user_config" "$quake_config"; do
     if [[ -e "$file" || -L "$file" ]]; then
         [[ -f "$file" ]] || fail "Expected a regular file: $file"
     fi
@@ -85,6 +89,19 @@ else
 require("omniwm-workspace-chooser-config")
 LUA
     printf 'Added loader to: %s\n' "$init_file"
+fi
+
+if [[ "$with_quake_focus" == true ]]; then
+    if [[ ! -e "$quake_config" ]]; then
+        cp -- "$source_dir/examples/quake-focus-config.lua" "$quake_config"
+        printf 'Created Quake focus configuration: %s\n' "$quake_config"
+    else
+        printf 'Kept Quake focus configuration: %s\n' "$quake_config"
+    fi
+    if ! grep -Eq "^[[:space:]]*require[[:space:]]*\\(?[[:space:]]*[\"']omniwm-quake-focus-config[\"']" "$init_file"; then
+        printf '\n-- OmniWM visible Quake focus helper\nrequire("omniwm-quake-focus-config")\n' >> "$init_file"
+        printf 'Added Quake focus loader to: %s\n' "$init_file"
+    fi
 fi
 
 printf '\nInstalled modules: %s\n' "$install_dir"
