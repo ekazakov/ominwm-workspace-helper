@@ -67,14 +67,14 @@ function M.new(overrides)
         self.hotkey = hs.hotkey.bind(config.hotkey.modifiers, config.hotkey.key, function() self.ui:toggle() end)
         if config.switchDoublePress.enabled then
             self.doublePress = DoublePress.new(hs, config.switchDoublePress, function()
-                if self.running then self.ui:toggle("switch") end
+                if self.running then self.ui:toggle() end
             end):start()
             self.ui.chooser.onInput = function(event)
                 if self.doublePress then self.doublePress:interrupt(event:getFlags()) end
             end
             if not self.doublePress.tap:isEnabled() then self.log.w("Cannot observe modifier double press") end
         else
-            self.switchHotkey = hs.hotkey.bind(config.switchHotkey.modifiers, config.switchHotkey.key, function() self.ui:toggle("switch") end)
+            self.switchHotkey = hs.hotkey.bind(config.switchHotkey.modifiers, config.switchHotkey.key, function() self.ui:toggle() end)
         end
         self.cli:check(function(ok, err)
             if not self.running then return end
@@ -84,7 +84,7 @@ function M.new(overrides)
     end
 
     function self:toggle() if self.running then self.ui:toggle() end; return self end
-    function self:toggleSwitch() if self.running then self.ui:toggle("switch") end; return self end
+    function self:toggleSwitch() if self.running then self.ui:toggle() end; return self end
     function self:stop()
         if not self.running then return self end
         self.running = false

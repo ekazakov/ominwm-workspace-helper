@@ -158,6 +158,103 @@ function M.new(hs, config, logger)
         end)
     end
 
+    local function columnPosition(windows, destinationId, source, placement)
+        local members, last, sourceColumn, anchorColumn = {}, 0, nil, nil
+        for _, window in ipairs(windows) do
+            local column = window.columnIndex
+            if column and window.workspace and window.workspace.id == destinationId then
+                last = math.max(last, column)
+                members[column] = (members[column] or 0) + 1
+                if window.id == source.id and tonumber(window.windowId) == source.windowId then sourceColumn = column end
+                if window.id == placement.before then anchorColumn = column end
+            end
+        end
+        if placement.before and not anchorColumn then return nil end
+        local target = anchorColumn or (last + 1)
+        if sourceColumn and members[sourceColumn] == 1 and sourceColumn < target then target = target - 1 end
+        return target, sourceColumn, members[sourceColumn], last
+    end
+
+    -- Gather reuses the anchor column when its focused window and all its members are listed.
+    local function insertInColumn(source, destinationId, placement, callback)
+        self:run({ "window", "focus", placement.before }, function(ok, err)
+            if not ok then callback(nil, err); return end
+            self:query("windows", function(result, queryError)
+                if not result then callback(nil, queryError); return end
+                local anchorColumn, foundSource
+                for _, window in ipairs(result.windows) do
+                    if window.id == source.id and tonumber(window.windowId) == source.windowId then foundSource = true end
+                    if window.id == placement.before and window.isFocused and window.workspace
+                        and window.workspace.id == destinationId then anchorColumn = window.columnIndex end
+                end
+                if not foundSource or not anchorColumn then callback(nil, "Insertion position changed"); return end
+                local args = { "window", "gather", "--from", "all" }
+                for _, window in ipairs(result.windows) do
+                    if window.workspace and window.workspace.id == destinationId and window.columnIndex == anchorColumn
+                        and window.id ~= source.id then
+                        if window.id == placement.before then args[#args + 1] = source.id end
+                        args[#args + 1] = window.id
+                    end
+                end
+                self:run(args, function(response, gatherError) callback(response ~= nil, gatherError) end)
+            end)
+        end)
+    end
+
+    function self:moveWindow(source, destinationId, callback, placement)
+        self:query("workspaces", function(payload, err)
+            if not payload then callback(nil, err); return end
+            local workspaces, why = safe(N.workspaces, payload)
+            if not workspaces then callback(nil, why); return end
+            local destination
+            for _, ws in ipairs(workspaces) do
+                if ws.id == destinationId then destination = ws end
+            end
+            if not destination then callback(nil, "No available workspaces"); return end
+            local function placeAfterMove(ok, moveError)
+                if not ok or not placement then callback(ok, moveError); return end
+                self:query("windows", function(result, queryError)
+                    if not result then callback(nil, queryError); return end
+                    local target, current, members = columnPosition(result.windows, destinationId, source, placement)
+                    if not target or not current or members ~= 1 then callback(nil, "Insertion position changed"); return end
+                    if current == target then callback(true); return end
+                    self:run({ "window", "move-column-to-index", source.id, tostring(target) },
+                        function(response, err) callback(response ~= nil, err) end)
+                end, { "--workspace", destinationId })
+            end
+            self:query("windows", function(result, queryError)
+                if not result then callback(nil, queryError); return end
+                local native = hs.window.frontmostWindow()
+                for _, window in ipairs(result.windows or {}) do
+                    if window.isFocused and window.id == source.id and native and native:id() == source.windowId
+                        and tonumber(window.windowId) == source.windowId and window.workspace then
+                        local same = window.workspace.id == destinationId
+                        if placement then
+                            local target, current, members, last = columnPosition(result.windows, destinationId, source, placement)
+                            if destination.layout ~= "niri" or window.mode ~= "tiling" or not target then
+                                callback(nil, "Insertion position changed"); return
+                            end
+                            if placement.inside then insertInColumn(source, destinationId, placement, callback); return end
+                            if same then
+                                if not current then callback(nil, "Insertion position changed"); return end
+                                if members > 1 then
+                                    self:run({ "command", "expel-window-from-column" }, placeAfterMove)
+                                else placeAfterMove(true) end
+                                return
+                            end
+                            if last == 0 then placement = nil end
+                        end
+                        if same then callback(true); return end
+                        self:run({ "window", "move-to-workspace", source.id, destination.rawName or tostring(destination.number) },
+                            placeAfterMove)
+                        return
+                    end
+                end
+                callback(true)
+            end)
+        end)
+    end
+
     function self:switch(destinationId, callback)
         self:query("workspaces", function(payload, err)
             if not payload then callback(nil, err); return end

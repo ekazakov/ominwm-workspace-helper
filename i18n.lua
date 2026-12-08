@@ -2,6 +2,7 @@
 local M = {}
 local strings = {
     en = {
+        insertionChanged = "The window layout changed. Open the panel again to choose a position.",
         targetClosed = "The selected window closed.", targetChanged = "The selected window changed identity. Selection canceled.",
         emptyWorkspace = "Empty workspace", loadingPreviews = "Loading previews…",
         switchLetters = "Letters select a window · / to search",
@@ -50,6 +51,7 @@ local strings = {
         invalidData = "OmniWM hat unerwartete Daten zurückgegeben. Details stehen in der Hammerspoon-Konsole.",
     },
     ru = {
+        insertionChanged = "Расположение окон изменилось. Откройте панель ещё раз и выберите позицию.",
         targetClosed = "Выбранное окно закрыто.", targetChanged = "Идентификатор выбранного окна изменился. Выбор отменён.",
         emptyWorkspace = "Пустой воркспейс", loadingPreviews = "Загрузка снимков…",
         switchLetters = "Буквы — выбор окна · / — поиск",
@@ -78,6 +80,7 @@ local strings = {
 -- Error text remains stable in the CLI/normalization layers for diagnostics.
 -- Translate it at the UI boundary, including errors prefixed with a Lua source location.
 local errors = {
+    { "Insertion position changed", "insertionChanged" },
     { "Target window has closed", "targetClosed" }, { "Target window identity changed", "targetChanged" },
     { "No native window focused", "noFocus" }, { "no managed window focused", "noFocus" },
     { "Focus changed", "focusChanged" }, { "Source window has closed", "closed" },

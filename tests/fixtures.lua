@@ -15,7 +15,8 @@ M.capabilities = {
         { name = "move-column-to-workspace", arguments = { { kind = "workspace-number" } } },
         { name = "switch-workspace", arguments = { { kind = "workspace-number" } } },
     },
-    windowActions = { { name = "focus", path = "window focus <opaque-id>" } },
+    windowActions = { { name = "focus", path = "window focus <opaque-id>" },
+        { name = "move-to-workspace", arguments = { "opaque-id", "workspace" } } },
     queries = { { name = "windows" }, { name = "workspaces" }, { name = "workspace-bar" }, { name = "focused-window" } },
 }
 M.workspaces = { workspaces = {

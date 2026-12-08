@@ -20,31 +20,32 @@ function M.new(hs, config, cli, icons, logger)
     function self:render()
         if not self.chooser or not self.cache then return end
         local choices, fingerprint = {}, {}
+        self.chooser.sourceWindow = nil
         for _, ws in ipairs(self.cache) do
-            local current = (self.mode == "switch" and ws.current)
-                or (self.source and self.source.workspaceId == ws.id)
-            if (config.showCurrentWorkspace or not current)
+            if ws.current and self.chooser.openingWindowId then
+                for _, window in ipairs(ws.windows or {}) do
+                    if window.windowId == self.chooser.openingWindowId then
+                        self.chooser.sourceWindow = window
+                        break
+                    end
+                end
+            end
+            if (config.showCurrentWorkspace or not ws.current)
                 and (config.showEmptyWorkspaces or (ws.count or #ws.apps) > 0) then
                 local names = {}
                 for _, app in ipairs(ws.apps) do
                     names[#names + 1] = app.name == "Unknown app" and locale:text("unknownApp") or app.name
                 end
                 local text = tostring(ws.number)
-                if self.mode ~= "switch" then
-                    if ws.name ~= text then text = text .. " — " .. ws.name end
-                    if current then text = "● " .. text end
-                end
+                local name = ws.name:match("^%s*(.-)%s*$")
+                if name ~= "" and name ~= text then text = text .. " — " .. name end
                 local subText = ws.displayName
                 local searchText = text .. " " .. subText
                 if config.searchAppNames then searchText = searchText .. " " .. table.concat(names, " ") end
-                local ok, image = true, nil
-                if self.mode ~= "switch" then ok, image = pcall(icons.composite, icons, ws.apps) end
-                if not ok then logger.w("Icon rendering failed: " .. tostring(image)); image = nil end
-                local cells = math.max(1, math.min(#ws.apps, config.maxIcons)) + (#ws.apps > config.maxIcons and 1 or 0)
                 choices[#choices + 1] = { text = text, subText = subText, searchText = searchText,
-                    number = ws.number, image = image, imageWidth = cells * config.iconSize, windows = ws.windows, workspaceId = ws.id,
+                    number = ws.number, layout = ws.layout, windows = ws.windows, workspaceId = ws.id,
                     displayId = ws.displayId, displayName = ws.displayName }
-                fingerprint[#fingerprint + 1] = { ws.id, text, subText, ws.displayId, ws.apps, ws.windows }
+                fingerprint[#fingerprint + 1] = { ws.id, ws.current, ws.layout, searchText, subText, ws.displayId, ws.apps, ws.windows }
             end
         end
         local signature = hs.json.encode(fingerprint)
@@ -88,11 +89,11 @@ function M.new(hs, config, cli, icons, logger)
     function self:refresh(callback)
         if callback then self.refreshWaiters[#self.refreshWaiters + 1] = callback end
         if self.refreshing then
-            if self.mode == "switch" and not self.refreshingPreviews then self.previewRefreshPending = true end
+            if self.active and not self.refreshingPreviews then self.previewRefreshPending = true end
             return
         end
         self.refreshing = true
-        self.refreshingPreviews = self.mode == "switch" or config.previewRefreshInterval > 0
+        self.refreshingPreviews = self.active or config.previewRefreshInterval > 0
         local started = now()
         cli:refresh(function(workspaces, err)
             if self.stopped then return end
@@ -121,14 +122,13 @@ function M.new(hs, config, cli, icons, logger)
 
     self.chooser = Picker.new(hs, config, locale, function(choice)
         if self.stopped then return end
-        local source = self.source
-        self.active, self.source = false, nil
+        self.active = false
         self.epoch = self.epoch + 1
-        if not choice or not choice.workspaceId or (self.mode ~= "switch" and not source) then return end
+        if not choice or not choice.workspaceId then return end
         self.moving = true
         local started = now()
         -- The non-activating palette is hidden before focus restoration.
-        local switching = self.mode == "switch"
+        local switching = not choice.moveWindow
         local function completed(ok, err)
             if self.stopped then return end
             self.moving = false
@@ -138,7 +138,7 @@ function M.new(hs, config, cli, icons, logger)
         end
         if switching and choice.window then cli:focusWindow(choice.window, completed)
         elseif switching then cli:switch(choice.workspaceId, completed)
-        else cli:move(source, choice.workspaceId, completed) end
+        else cli:moveWindow(choice.moveWindow, choice.workspaceId, completed, choice.placement) end
     end, function(bundle) return icons:app(bundle) end)
 
     function self:startBackgroundPreviews()
@@ -161,67 +161,45 @@ function M.new(hs, config, cli, icons, logger)
     end
 
     function self:cancel()
-        self.active, self.source = false, nil
+        self.active = false
         self.epoch = self.epoch + 1
         if self.chooser:isVisible() then self.chooser:cancel() end
     end
 
-    function self:toggle(mode)
-        mode = mode or "move"
+    function self:toggle()
         if self.stopped or self.moving then return end
-        if self.active then
-            local previousMode = self.mode
-            self:cancel()
-            if previousMode == mode then return end
-        end
-        self.mode = mode
-        self.chooser:begin(mode)
+        if self.active then self:cancel(); return end
+        self.chooser:begin()
         self.active = true
         self.epoch = self.epoch + 1
         local epoch, started = self.epoch, now()
-        local warm = self.cache ~= nil
         local native = hs.window.frontmostWindow()
-        local nativeId = native and native:id()
-        self.chooser.initialWindowId = mode == "switch" and nativeId or nil
-        if mode ~= "switch" and not nativeId then self:cancel(); notify("No native window focused"); return end
+        self.chooser.openingWindowId = native and native:id()
+        self.chooser.initialWindowId = self.chooser.openingWindowId
+        self.signature = nil
         local function valid() return not self.stopped and self.active and self.epoch == epoch end
         local function fail(err) if valid() then self:cancel(); notify(err) end end
-        local function capture()
+        local function open()
             if not valid() then return end
-            local function captured(source, err)
-                if not valid() then return end
-                if not source then fail(err); return end
-                self.source, self.signature = source, nil
-                self.chooser:query("")
-                local function show()
+            if self.cache then
+                self:render()
+                self.chooser:show()
+                metric("warmOpenMs", started)
+                self:refresh(function(_, err)
+                    if valid() and err then logger.w("Workspace refresh failed: " .. err) end
+                end)
+            else
+                self.chooser:choices({ { text = locale:text("loading"), valid = false } }):show()
+                self:refresh(function(workspaces, err)
                     if not valid() then return end
+                    if not workspaces then fail(err); return end
+                    metric("coldOpenMs", started)
                     self:render()
-                    self.chooser:show()
-                    metric(warm and "warmOpenMs" or "coldOpenMs", started)
-                end
-                if self.cache then
-                    show()
-                    if config.refreshOnOpen or mode == "switch" then
-                        self:refresh(function(_, refreshError)
-                            if valid() and refreshError then logger.w("Workspace refresh failed: " .. refreshError) end
-                        end)
-                    end
-                else
-                    -- Loading rows cannot be selected.
-                    self.chooser:choices({ { text = locale:text("loading"), valid = false } }):show()
-                    self:refresh(function(workspaces, refreshError)
-                        if not valid() then return end
-                        if not workspaces then fail(refreshError); return end
-                        metric("coldOpenMs", started)
-                        self:render()
-                    end)
-                end
+                end)
             end
-            if mode == "switch" then captured({})
-            else cli:capture(captured, nativeId) end
         end
-        if cli.ready then capture()
-        else cli:check(function(ok, err) if ok then capture() else fail(err) end end) end
+        if cli.ready then open()
+        else cli:check(function(ok, err) if ok then open() else fail(err) end end) end
     end
 
     function self:stop()

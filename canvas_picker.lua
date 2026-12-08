@@ -2,6 +2,24 @@
 local prefix = (...):match("^(.*%.)") or ""
 local Previews = require(prefix .. "window_previews")
 local M = {}
+local function focusedBorderColor()
+    local directory = os.getenv("XDG_CONFIG_HOME") or (os.getenv("HOME") .. "/.config")
+    local file = io.open(directory .. "/omniwm/settings.luau", "r")
+    if file then
+        local borders = file:read("*a"):match("borders%s*=%s*(%b{})")
+        file:close()
+        local values = borders and borders:match("color%s*=%s*(%b{})")
+        if values then
+            local color = {}
+            for channel, number in values:gmatch("(%a+)%s*=%s*([%d%.]+)") do
+                color[channel] = tonumber(number)
+            end
+            if color.red and color.green and color.blue then return color end
+        end
+    end
+    return { red = 0.0845852, green = 1, blue = 0.9793000, alpha = 1 }
+end
+
 function M.new(hs, config, locale, completion, fallback)
     local self = { items = {}, filtered = {}, row = 1, offset = 0, value = "", visible = false }
     self.previews = Previews.new(hs, function() self:draw() end, fallback)
@@ -44,7 +62,7 @@ function M.new(hs, config, locale, completion, fallback)
 
     function self:resetSequence(redraw)
         if self.numberTimer then self.numberTimer:stop(); self.numberTimer = nil end
-        self.pendingNumber = ""
+        self.pendingNumber, self.numberMove = "", nil
         local hadPrefix = self.pendingPrefix and self.pendingPrefix ~= ""
         if self.sequenceTimer then self.sequenceTimer:stop(); self.sequenceTimer = nil end
         self.sequenceGeneration = (self.sequenceGeneration or 0) + 1
@@ -52,21 +70,20 @@ function M.new(hs, config, locale, completion, fallback)
         if redraw and hadPrefix then self:draw() end
     end
 
-    function self:begin(mode)
+    function self:begin()
         self:resetSequence()
         self.previews:resetPanel()
-        self.mode = mode or "move"
-        self.placeholderKey = self.mode == "switch" and "switchPlaceholder" or "placeholder"
+        self.openingWindowId, self.sourceWindow = nil, nil
+        self.commandHeld, self.beforeWindowId = false, nil
         self.searching = false
         self.initialWindowId = nil
         self.shortcuts, self.shortcutCount, self.shortcutLength = {}, 0, nil
         self.value, self.row, self.offset, self.windowIndex = "", 1, 0, 1
         return self
     end
-    self:begin("move")
+    self:begin()
 
     function self:assignShortcuts()
-        if self.mode ~= "switch" then return end
         local groups, byId, ordered, missing = {}, {}, {}, 0
         for _, choice in ipairs(self.items) do
             local group = choice.displayId or choice.displayName or ""
@@ -136,7 +153,8 @@ function M.new(hs, config, locale, completion, fallback)
         self:draw()
     end
 
-    function self:number(digit)
+    function self:number(digit, move)
+        if self.numberMove ~= move then self:resetSequence() end
         local number = (self.pendingNumber or "") .. digit
         self:resetSequence()
         local exact, longer
@@ -147,22 +165,19 @@ function M.new(hs, config, locale, completion, fallback)
         end
         if exact then self:selectedRow(exact) end
         if longer then
-            self.pendingNumber = number
+            self.pendingNumber, self.numberMove = number, move
             local generation = self.sequenceGeneration
             self.numberTimer = hs.timer.doAfter(config.shortcutSequenceTimeoutMs / 1000, function()
                 if generation ~= self.sequenceGeneration then return end
                 self:resetSequence()
-                if exact then self:select(exact, nil, true) end
+                if exact then self:select(exact, nil, true, move) end
             end)
-        elseif exact then self:select(exact, nil, true) end
+        elseif exact then self:select(exact, nil, true, move) end
     end
 
-    local selectAllCode, pasteCode = keys.a, keys.v
-    local header, rowHeight, padding, groupHeight = 62, math.max(46, config.iconSize + 16), 12, 28
-    local switchPadding, switchEdge, previewGap, labelGap = 6, 10, 6, 5
-    local function switchRowHeight(choice)
-        return Previews.height + 12
-    end
+    local focusColor = focusedBorderColor()
+    local padding, edge, previewGap, labelGap = 6, 10, 6, 5
+    local rowHeight, groupHeight = Previews.height + 12, 24
     local dark = config.theme == "dark"
     local foreground = { white = dark and 0.95 or 0.12 }
     local muted = { white = dark and 0.6 or 0.4 }
@@ -206,13 +221,12 @@ function M.new(hs, config, locale, completion, fallback)
         return Previews.height * frame.w / frame.h
     end
 
-    function self:fitSwitchHeight()
-        if self.mode ~= "switch" then return end
-        local height, previous = switchPadding * 2, nil
+    function self:fitHeight()
+        local height, previous = padding * 2, nil
         for _, choice in ipairs(self.filtered) do
             local group = choice.displayId or choice.displayName or ""
-            if self.showDisplayNames and choice.workspaceId and group ~= previous then height = height + 24 end
-            height = height + switchRowHeight(choice)
+            if self.showDisplayNames and choice.workspaceId and group ~= previous then height = height + groupHeight end
+            height = height + rowHeight
             previous = group
         end
         if #self.filtered == 0 then height = height + 30 end
@@ -224,8 +238,8 @@ function M.new(hs, config, locale, completion, fallback)
         end
     end
 
-    function self:fitSwitchWidth()
-        if self.mode ~= "switch" or not self.screenFrame then return end
+    function self:fitWidth()
+        if not self.screenFrame then return end
         local longestPreview, longestLabel = 0, 0
         local minimumPreview = math.max(36, (self.shortcutLength or 1) * 10 + 16)
         for _, choice in ipairs(self.items) do
@@ -240,7 +254,7 @@ function M.new(hs, config, locale, completion, fallback)
             end
         end
         local screen = self.screenFrame
-        local desired = longestPreview > 0 and (switchEdge * 2 + longestPreview + labelGap + longestLabel) or 320
+        local desired = longestPreview > 0 and (edge * 2 + longestPreview + labelGap + longestLabel) or 320
         local width = math.min(desired, screen.w * 0.8, screen.w - 40)
         if self.frame.w ~= width then
             self.frame.w, self.frame.x = width, screen.x + (screen.w - width) / 2
@@ -248,27 +262,58 @@ function M.new(hs, config, locale, completion, fallback)
         end
     end
 
+    -- Keep the next window as the anchor so a refresh can change its index.
+    function self:insertionSlots(choice)
+        if not self.sourceWindow or self.sourceWindow.mode ~= "tiling" or choice.layout ~= "niri"
+            or not choice.windows then return {} end
+        local slots, previousColumn, lastTiled = {}, nil, 0
+        for index, window in ipairs(choice.windows) do
+            if window.columnIndex then
+                lastTiled = index
+                if window.id ~= self.sourceWindow.id then
+                    slots[#slots + 1] = { before = window.id, index = index, inside = window.columnIndex == previousColumn }
+                    previousColumn = window.columnIndex
+                end
+            end
+        end
+        slots[#slots + 1] = { index = lastTiled + 1 }
+        return slots
+    end
+
+    local function selectedSlot(slots)
+        for i, slot in ipairs(slots) do
+            if slot.before == self.beforeWindowId then return i end
+        end
+        return #slots
+    end
+
+    function self:moveInsertion(step)
+        local slots = self:insertionSlots(self:selectedRowContents())
+        if #slots == 0 then return end
+        self:resetSequence()
+        local index = (selectedSlot(slots) - 1 + step) % #slots + 1
+        self.beforeWindowId = slots[index].before
+        self.revealSelection = true
+        self:draw()
+    end
+
     function self:draw()
         if not self.visible then return end
-        self:fitSwitchWidth()
-        self:fitSwitchHeight()
+        self:fitWidth()
+        self:fitHeight()
         local frame = self.frame
-        local padding = self.mode == "switch" and switchPadding or padding
-        local groupHeight = self.mode == "switch" and 24 or groupHeight
-        local header = self.mode == "switch" and 0 or header
-        local rowHeight = self.mode == "switch" and (Previews.height + 12) or rowHeight
-        local rows = self.mode == "switch" and #self.filtered or config.rows
+        local rows = #self.filtered
         self.offset = math.max(0, math.min(self.offset, math.max(0, #self.filtered - 1)))
         if self.row <= self.offset then self.offset = math.max(0, self.row - 1) end
         if self.row > self.offset + rows then self.offset = self.row - rows end
         -- Headers occupy vertical space, but never consume a keyboard selection index.
         local function layout()
-            local entries, y, previous, last = {}, header + padding, nil, self.offset
+            local entries, y, previous, last = {}, padding, nil, self.offset
             for index = self.offset + 1, math.min(#self.filtered, self.offset + rows) do
                 local choice = self.filtered[index]
                 local group = choice.displayId or choice.displayName or ""
                 local isHeader = self.showDisplayNames and choice.workspaceId and group ~= previous
-                local height = self.mode == "switch" and switchRowHeight(choice) or rowHeight
+                local height = rowHeight
                 local needed = height + (isHeader and groupHeight or 0)
                 if y + needed > frame.h - padding then break end
                 if isHeader then
@@ -287,47 +332,31 @@ function M.new(hs, config, locale, completion, fallback)
         end
         self.hitRows = {}
         local visibleWindows = {}
-        local heading = self.value == "" and locale:text(self.placeholderKey) or self.value .. "│"
         local elements = {
             { type = "rectangle", action = "fill", roundedRectRadii = { xRadius = 12, yRadius = 12 },
                 fillColor = { white = dark and 0.13 or 0.96, alpha = 0.98 },
                 frame = { x = 0, y = 0, w = frame.w, h = frame.h } },
         }
-        if self.mode ~= "switch" then
-            elements[#elements + 1] = text(heading, 20, 17, frame.w - 40, 34, 23,
-                self.value == "" and muted or foreground)
-            elements[#elements + 1] = { type = "rectangle", action = "fill",
-                fillColor = { white = 0.5, alpha = 0.25 },
-                frame = { x = 0, y = header - 1, w = frame.w, h = 1 } }
-        end
         if #self.filtered == 0 then
-            elements[#elements + 1] = text(locale:text("noDestinations"), self.mode == "switch" and switchEdge or 20,
-                header + (self.mode == "switch" and switchPadding or 16), frame.w - (self.mode == "switch" and switchEdge * 2 or 40), 30, 16, muted)
+            elements[#elements + 1] = text(locale:text("noDestinations"), edge,
+                padding, frame.w - edge * 2, 30, 16, muted)
         end
-        local iconWidth = (config.maxIcons + 1) * config.iconSize
-        local textX, columnGap, longestLabel = 20, 24, 0
-        for _, choice in ipairs(self.mode == "switch" and self.items or self.filtered) do
-            if choice.workspaceId then longestLabel = math.max(longestLabel, choice.labelWidth or 0) end
+        local longestLabel = 0
+        for _, choice in ipairs(self.items) do
+            longestLabel = math.max(longestLabel, choice.labelWidth or 0)
         end
-        -- Align all icons after the longest workspace label, rather than the window's right edge.
-        -- Reserve space for icons/shortcuts; long labels truncate within the first column.
-        local iconX = math.min(textX + longestLabel + columnGap, frame.w - iconWidth - 76)
-        local labelWidth = math.max(1, iconX - textX - columnGap)
-        if self.mode == "switch" then
-            iconX = switchEdge
-            labelWidth = math.min(longestLabel, math.max(1, frame.w - switchEdge - iconX - labelGap - math.max(36, (self.shortcutLength or 1) * 10 + 16)))
-            textX = switchEdge
-            iconX = textX + labelWidth + labelGap
-            self.previewColumn = { x = iconX, w = math.max(1, frame.w - switchEdge - iconX) }
-        end
+        local minimumPreview = math.max(36, (self.shortcutLength or 1) * 10 + 16)
+        local labelWidth = math.min(longestLabel, math.max(1, frame.w - edge * 2 - labelGap - minimumPreview))
+        local previewX = edge + labelWidth + labelGap
+        self.previewColumn = { x = previewX, w = math.max(1, frame.w - edge - previewX) }
         for _, entry in ipairs(entries) do
             local y = entry.y
             if entry.heading then
-                elements[#elements + 1] = text(entry.heading, self.mode == "switch" and switchEdge or 20, y + (self.mode == "switch" and 2 or 4), frame.w - (self.mode == "switch" and switchEdge * 2 or 40), 20, 12, muted)
+                elements[#elements + 1] = text(entry.heading, edge, y + 2, frame.w - edge * 2, 20, 12, muted)
             else
                 local index, choice = entry.index, entry.choice
                 local rowHeight = entry.height
-                local rowGap = self.mode == "switch" and 1 or 2
+                local rowGap = 1
                 self.hitRows[#self.hitRows + 1] = { index = index, top = y, bottom = y + rowHeight - rowGap }
                 if index == self.row then
                     elements[#elements + 1] = { type = "rectangle", action = "fill",
@@ -335,7 +364,7 @@ function M.new(hs, config, locale, completion, fallback)
                         fillColor = { white = dark and 1 or 0, alpha = 0.12 },
                         frame = { x = padding, y = y, w = frame.w - padding * 2, h = rowHeight - rowGap } }
                 end
-                if self.mode == "switch" and choice.workspaceId then
+                if choice.workspaceId then
                     local column = self.previewColumn
                     local windows = choice.windows or {}
                     local totalWidth = 0
@@ -345,7 +374,22 @@ function M.new(hs, config, locale, completion, fallback)
                     end
                     local maxOffset = math.max(0, totalWidth - column.w)
                     local scroll = math.max(0, math.min(self.previews.offsets[choice.workspaceId] or 0, maxOffset))
-                    if index == self.row and self.revealSelection then
+                    local cursor
+                    if self.commandHeld and index == self.row then
+                        local slots = self:insertionSlots(choice)
+                        local slot = slots[selectedSlot(slots)]
+                        if slot then
+                            cursor = 0
+                            for i = 1, slot.index - 1 do
+                                cursor = cursor + self.previews:get(windows[i]).width + previewGap
+                            end
+                            if cursor > 0 then cursor = cursor - previewGap / 2 - 1 end
+                            cursor = math.min(cursor, math.max(0, totalWidth - 2))
+                        end
+                    end
+                    if cursor and self.revealSelection then
+                        scroll = math.max(0, math.min(maxOffset, math.min(cursor, math.max(scroll, cursor + 2 - column.w))))
+                    elseif index == self.row and self.revealSelection then
                         local left = 0
                         for i, window in ipairs(windows) do
                             local width = self.previews:get(window).width
@@ -421,33 +465,33 @@ function M.new(hs, config, locale, completion, fallback)
                         self.hitRows[#self.hitRows].previews[#self.hitRows[#self.hitRows].previews + 1] = {
                             index = windowIndex, left = previewX, right = previewX + preview.width }
                         if previewX + preview.width > column.x and previewX < column.x + column.w then
-                            if index == self.row and windowIndex == self.windowIndex then
+                            local focused = self.sourceWindow and window.id == self.sourceWindow.id
+                            if focused or (index == self.row and windowIndex == self.windowIndex) then
                                 elements[#elements + 1] = { type = "rectangle", action = "stroke", strokeWidth = 2,
-                                    strokeColor = { white = 1, alpha = 0.65 }, frame = {
+                                    strokeColor = focused and focusColor or { white = 1, alpha = 0.65 }, frame = {
                                         x = previewX + 1, y = previewY + 1, w = math.max(1, preview.width - 2), h = Previews.height - 2 } }
                             end
-                            self:badge(elements, targetKey(choice, window), previewX + preview.width / 2, previewY + Previews.height / 2)
+                            if not self.commandHeld then
+                                self:badge(elements, targetKey(choice, window), previewX + preview.width / 2, previewY + Previews.height / 2)
+                            end
                         end
                         previewX = previewX + preview.width + previewGap
                     end
+                    if cursor then
+                        elements[#elements + 1] = { type = "rectangle", action = "fill", fillColor = { white = 1 },
+                            frame = { x = column.x + cursor - scroll, y = previewY + Previews.height * 0.05,
+                                w = 2, h = Previews.height * 0.9 } }
+                    end
                     elements[#elements + 1] = { type = "resetClip" }
-                elseif choice.image then
-                    elements[#elements + 1] = { type = "image", image = choice.image,
-                        imageScaling = "scaleProportionally", frame = {
-                            x = iconX, y = y + (rowHeight - config.iconSize) / 2,
-                            w = choice.imageWidth or config.iconSize, h = config.iconSize } }
                 end
-                elements[#elements + 1] = text(choice.text, choice.workspaceId and textX or 20, y + (self.mode == "switch" and choice.workspaceId and 6 or 12),
-                    choice.workspaceId and labelWidth or frame.w - 40, 24, 16,
-                    self.mode == "switch" and choice.workspaceId and { white = 1 } or foreground)
-                if self.mode ~= "switch" and choice.workspaceId and choice.valid ~= false and index <= 9 then
-                    elements[#elements + 1] = text("⌘" .. index, frame.w - 58, y + 13, 36, 22, 15, muted, "right")
-                end
+                elements[#elements + 1] = text(choice.text, choice.workspaceId and edge or 20,
+                    y + (choice.workspaceId and 6 or 12), choice.workspaceId and labelWidth or frame.w - 40,
+                    24, 16, choice.workspaceId and { white = 1 } or foreground)
             end
         end
         self.revealSelection = false
         canvas:replaceElements((table.unpack or unpack)(elements))
-        if self.mode == "switch" then self.previews:update(visibleWindows) end
+        self.previews:update(visibleWindows)
     end
 
     function self:filter(selectedId)
@@ -508,7 +552,7 @@ function M.new(hs, config, locale, completion, fallback)
     function self:selectedRow(row)
         if not row then return self.row end
         local nextRow = math.max(1, math.min(row, #self.filtered))
-        if nextRow ~= self.row then self:resetSequence() end
+        if nextRow ~= self.row then self:resetSequence(); self.beforeWindowId = nil end
         self.row = nextRow
         self.windowIndex = math.max(1, math.min(self.windowIndex, #(self:selectedRowContents().windows or {})))
         self.revealSelection = true
@@ -546,16 +590,20 @@ function M.new(hs, config, locale, completion, fallback)
         canvas:replaceElements()
     end
     function self:cancel() self:hide(); completion(nil); return self end
-    function self:select(row, windowIndex, workspaceOnly)
+    function self:select(row, windowIndex, workspaceOnly, move)
         local choice = self:selectedRowContents(row)
         if not choice.workspaceId or choice.valid == false then return end
-        if self.mode == "switch" then
-            if not choice.windows then return end
-            if #choice.windows > 0 and not workspaceOnly then
-                local window = choice.windows[windowIndex or self.windowIndex]
-                if not window or not window.id or not window.windowId then return end
-                choice = { workspaceId = choice.workspaceId, window = { id = window.id, windowId = window.windowId } }
-            end
+        if move then
+            if not self.sourceWindow then return end
+            local slots = self:insertionSlots(choice)
+            local slot = slots[selectedSlot(slots)]
+            choice = { workspaceId = choice.workspaceId, moveWindow = self.sourceWindow,
+                placement = slot and { before = slot.before, inside = slot.inside } }
+        elseif not choice.windows then return
+        elseif #choice.windows > 0 and not workspaceOnly then
+            local window = choice.windows[windowIndex or self.windowIndex]
+            if not window or not window.id or not window.windowId then return end
+            choice = { workspaceId = choice.workspaceId, window = { id = window.id, windowId = window.windowId } }
         end
         self:hide()
         completion(choice)
@@ -573,19 +621,18 @@ function M.new(hs, config, locale, completion, fallback)
         end
         local screen = hs.screen.mainScreen():frame()
         self.screenFrame = screen
-        local width = math.min(screen.w - 40, math.max(320, screen.w * (self.mode == "switch" and 0.8 or config.width / 100)))
+        local width = math.min(screen.w - 40, math.max(320, screen.w * 0.8))
         local groups, groupCount = {}, 0
         for _, choice in ipairs(self.items) do
             local id = choice.displayId or choice.displayName or ""
             if choice.workspaceId and not groups[id] then groups[id] = true; groupCount = groupCount + 1 end
         end
         self.showDisplayNames = hs.screen.allScreens and #hs.screen.allScreens() > 1 or (not hs.screen.allScreens and groupCount > 1)
-        local height = math.min(screen.h - 80, header + padding * 2 + config.rows * rowHeight
-            + math.min(config.rows, groupCount) * groupHeight)
-        if self.mode == "switch" then height = screen.h - 80 end
+        local height = screen.h - 80
         self.frame = { x = screen.x + (screen.w - width) / 2, y = screen.y + math.max(20, (screen.h - height) / 3),
             w = width, h = height }
         canvas:frame(self.frame)
+        self.commandHeld = hs.eventtap.checkKeyboardModifiers and hs.eventtap.checkKeyboardModifiers().cmd or false
         self.visible = true
         self:draw()
         self.tap:start()
@@ -596,10 +643,18 @@ function M.new(hs, config, locale, completion, fallback)
         return self
     end
 
-    self.tap = hs.eventtap.new({ types.keyDown, types.keyUp, types.mouseMoved, types.leftMouseDown, types.rightMouseDown,
+    self.tap = hs.eventtap.new({ types.keyDown, types.keyUp, types.flagsChanged, types.mouseMoved, types.leftMouseDown, types.rightMouseDown,
         types.scrollWheel }, function(event)
         if not self.visible then return false end
         local kind = event:getType()
+        if kind == types.flagsChanged then
+            local held = event:getFlags().cmd == true
+            if self.commandHeld ~= held then
+                self.commandHeld, self.revealSelection = held, true
+                self:draw()
+            end
+            return false
+        end
         if kind ~= types.mouseMoved and kind ~= types.keyUp then self.initialWindowId = nil end
         if self.onInput and kind ~= types.mouseMoved and kind ~= types.keyUp then self.onInput(event) end
         if kind == types.mouseMoved then
@@ -610,10 +665,11 @@ function M.new(hs, config, locale, completion, fallback)
                     if y >= hit.top and y < hit.bottom then
                         local choice = self.filtered[hit.index]
                         if choice and choice.workspaceId and choice.valid ~= false then
-                            local windowIndex = self.mode == "switch" and self:previewAt(hit, point.x - f.x)
+                            local windowIndex = self:previewAt(hit, point.x - f.x)
                             if hit.index ~= self.row or (windowIndex and windowIndex ~= self.windowIndex) then
                                 self.initialWindowId = nil
                                 self:resetSequence()
+                                if self.row ~= hit.index then self.beforeWindowId, self.revealSelection = nil, true end
                                 self.row = hit.index
                                 self.windowIndex = windowIndex or math.max(1, math.min(self.windowIndex, #(choice.windows or {})))
                                 self:draw()
@@ -634,17 +690,15 @@ function M.new(hs, config, locale, completion, fallback)
                 local y = point.y - f.y
                 for _, hit in ipairs(self.hitRows or {}) do
                     if y >= hit.top and y < hit.bottom then
-                        if self.mode == "switch" then
-                            local choice = self.filtered[hit.index]
-                            local windowIndex = self:previewAt(hit, point.x - f.x)
-                            self:resetSequence()
-                            self:selectedRow(hit.index)
-                            if windowIndex then self:select(hit.index, windowIndex)
-                            elseif choice.windows and #choice.windows == 0 and point.x - f.x >= self.previewColumn.x
-                                and point.x - f.x < self.previewColumn.x + self.previewColumn.w then
-                                self:select(hit.index)
-                            end
-                        else self:select(hit.index) end
+                        local choice = self.filtered[hit.index]
+                        local windowIndex = self:previewAt(hit, point.x - f.x)
+                        self:resetSequence()
+                        self:selectedRow(hit.index)
+                        if windowIndex then self:select(hit.index, windowIndex)
+                        elseif choice.windows and #choice.windows == 0 and point.x - f.x >= self.previewColumn.x
+                            and point.x - f.x < self.previewColumn.x + self.previewColumn.w then
+                            self:select(hit.index)
+                        end
                         break
                     end
                 end
@@ -655,26 +709,24 @@ function M.new(hs, config, locale, completion, fallback)
             self:resetSequence(true)
             local properties = hs.eventtap.event.properties
             local delta = event:getProperty(properties.scrollWheelEventDeltaAxis1)
-            if self.mode == "switch" then
-                local horizontal = event:getProperty(properties.scrollWheelEventDeltaAxis2)
-                if event:getFlags().shift and horizontal == 0 then horizontal = delta end
-                if horizontal ~= 0 then
-                    local point, column = event:location(), self.previewColumn
-                    if column and point.x >= self.frame.x + column.x and point.x < self.frame.x + column.x + column.w then
-                        for _, hit in ipairs(self.hitRows or {}) do
-                            local y = point.y - self.frame.y
-                            local choice = self.filtered[hit.index]
-                            if y >= hit.top and y < hit.bottom and choice.workspaceId then
-                                local offset = self.previews.offsets[choice.workspaceId] or 0
-                                self.previews.offsets[choice.workspaceId] = math.max(0,
-                                    math.min(hit.maxPreviewOffset or 0, offset - horizontal * 20))
-                                self:draw()
-                                break
-                            end
+            local horizontal = event:getProperty(properties.scrollWheelEventDeltaAxis2)
+            if event:getFlags().shift and horizontal == 0 then horizontal = delta end
+            if horizontal ~= 0 then
+                local point, column = event:location(), self.previewColumn
+                if column and point.x >= self.frame.x + column.x and point.x < self.frame.x + column.x + column.w then
+                    for _, hit in ipairs(self.hitRows or {}) do
+                        local y = point.y - self.frame.y
+                        local choice = self.filtered[hit.index]
+                        if y >= hit.top and y < hit.bottom and choice.workspaceId then
+                            local offset = self.previews.offsets[choice.workspaceId] or 0
+                            self.previews.offsets[choice.workspaceId] = math.max(0,
+                                math.min(hit.maxPreviewOffset or 0, offset - horizontal * 20))
+                            self:draw()
+                            break
                         end
                     end
-                    return true
                 end
+                return true
             end
             if delta ~= 0 then self:selectedRow(self.row + (delta < 0 and 1 or -1)) end
             return true
@@ -691,40 +743,28 @@ function M.new(hs, config, locale, completion, fallback)
         end
         if kind == types.keyUp then return true end
         local repeatProperty = hs.eventtap.event.properties.keyboardEventAutorepeat
-        if self.mode == "switch" and repeatProperty and event.getProperty and event:getProperty(repeatProperty) ~= 0 then return true end
+        if repeatProperty and event.getProperty and event:getProperty(repeatProperty) ~= 0 then return true end
         local unmodified = not flags.cmd and not flags.ctrl and not flags.alt and not flags.shift and not flags.fn
-        if self.mode == "switch" and code == keys.escape then
+        -- macOS can set the secondary Fn flag on physical arrow keys.
+        local commandArrow = flags.cmd and not flags.ctrl and not flags.alt and not flags.shift
+        local command = commandArrow and not flags.fn
+        local enter = code == keys["return"] or code == keys.padenter
+        if code == keys.escape then
             if self.pendingPrefix ~= "" then self:resetSequence(true)
             else self:cancel() end
-        elseif self.mode == "switch" and unmodified and numberByCode[code] then
-            self:number(numberByCode[code])
-        elseif self.mode == "switch" and unmodified and letterByCode[code] then
-            self:letter(letterByCode[code])
-        elseif self.mode == "switch" and unmodified and (code == keys["return"] or code == keys.padenter or code == 49) then
-            self:select()
-        elseif code == keys.escape then self:cancel()
-        elseif code == keys["return"] or code == keys.padenter then self:select()
+        elseif command and (numberByCode[code] or enter) and not self.sourceWindow then
+            self:resetSequence(true)
+        elseif (unmodified or command) and numberByCode[code] then
+            self:number(numberByCode[code], command == true)
+        elseif command and enter then self:select(nil, nil, true, true)
+        elseif unmodified and letterByCode[code] then self:letter(letterByCode[code])
+        elseif unmodified and (enter or code == 49) then self:select()
         elseif code == keys.up then self:moveSelection(-1)
         elseif code == keys.down then self:moveSelection(1)
-        elseif self.mode == "switch" and code == keys.left then self:moveWindow(-1)
-        elseif self.mode == "switch" and code == keys.right then self:moveWindow(1)
-        elseif self.mode == "switch" then
-            -- Switch mode accepts window letters, workspace numbers, and navigation.
-            return true
-        elseif flags.cmd and code == selectAllCode then self:query("")
-        elseif flags.cmd and code == pasteCode then
-            local pasted = hs.pasteboard.getContents()
-            if pasted then self:query(self.value .. pasted:gsub("[%c]", "")) end
-        elseif flags.cmd and not flags.alt and not flags.ctrl then
-            local digit = event:getUnicodeString()
-            if self.mode ~= "switch" and digit:match("^[1-9]$") then self:select(tonumber(digit)) end
-        elseif code == keys.delete or code == keys.forwarddelete then
-            if flags.cmd then self:query("")
-            elseif flags.alt then self:query(self.value:gsub("%s*%S+%s*$", ""))
-            else self:query(self.value:gsub("[%z\1-\127\194-\244][\128-\191]*$", "")) end
-        elseif not flags.cmd and not flags.ctrl then
-            local character = event:getUnicodeString()
-            if character and character ~= "" and not character:find("%c") then self:query(self.value .. character) end
+        elseif commandArrow and code == keys.left then self:moveInsertion(-1)
+        elseif commandArrow and code == keys.right then self:moveInsertion(1)
+        elseif code == keys.left then self:moveWindow(-1)
+        elseif code == keys.right then self:moveWindow(1)
         end
         return true
     end)

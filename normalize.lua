@@ -88,9 +88,16 @@ function M.mergeWindows(workspaces, payload)
         local rows = byId[ws.id] or {}
         ws.apps = applications(rows)
         ws.windows = {}
+        local order = {}
+        for index, row in ipairs(rows) do order[row] = index end
+        table.sort(rows, function(a, b)
+            local left, right = a.columnIndex or math.huge, b.columnIndex or math.huge
+            if left == right then return order[a] < order[b] end
+            return left < right
+        end)
         for _, row in ipairs(rows) do
             ws.windows[#ws.windows + 1] = { id = row.id, windowId = tonumber(row.windowId),
-                frame = type(row.frame) == "table" and { w = row.frame.w or row.frame.width,
+                columnIndex = row.columnIndex, mode = row.mode, frame = type(row.frame) == "table" and { w = row.frame.w or row.frame.width,
                     h = row.frame.h or row.frame.height } or nil, bundleId = row.app and row.app.bundleId,
                 appName = row.app and row.app.name, title = type(row.title) == "string" and row.title or "" }
         end
@@ -146,6 +153,11 @@ function M.capabilities(payload)
     local args = focus and focus.arguments
     requireFeature(focus and ((args and #args == 1 and args[1] == "opaque-id")
         or (not args and focus.path == "window focus <opaque-id>")), "window focus <opaque-id>")
+
+    local move = named(payload.windowActions, "move-to-workspace")
+    requireFeature(move and move.path == "window move-to-workspace <opaque-id> <workspace>"
+        or move and move.arguments and move.arguments[1] == "opaque-id" and move.arguments[2] == "workspace",
+        "window move-to-workspace <opaque-id> <workspace>")
 
     local queries = object(payload.queries, "query registry")
     for _, name in ipairs({ "workspaces", "windows", "focused-window" }) do

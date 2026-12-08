@@ -281,19 +281,49 @@ test("background refresh preserves query, selection and captured source", functi
     local e, instance = app()
     instance:toggle(); e:step(); e:step()
     e.chooser:query("12"):selectedRow(1)
-    local source = instance.ui.source
+    e:flush()
+    local source = instance.ui.chooser.sourceWindow.id
     e.records.workspaces.workspaces[1].displayName = "Renamed 🧪"
     e:flush()
     eq(e.chooser:query(), "12"); eq(e.chooser:selectedRowContents().workspaceId, "uuid-dest")
-    eq(instance.ui.source, source); instance:stop()
+    eq(instance.ui.chooser.sourceWindow.id, source); instance:stop()
 end)
-test("Enter moves captured column and suppresses further shortcuts until completion", function()
+local function commandKey(ui, code)
+    ui.tap.callback({ getType = function() return 10 end, getFlags = function() return { cmd = true } end,
+        getKeyCode = function() return code end })
+end
+
+test("Command Enter and Command digits move only the opening window to workspace 12", function()
+    for _, codes in ipairs({ { 36 }, { 18, 19 } }) do
+        local e, instance = app()
+        instance:toggle(); e:flush()
+        local ui = e.chooser
+        ui:selectedRow(2)
+        for _, code in ipairs(codes) do commandKey(ui, code) end
+        eq(instance.ui.moving, true)
+        instance:toggle(); eq(ui.visible, false)
+        e:flush()
+        local actions = 0
+        for _, args in ipairs(e.calls) do
+            if args[1] == "window" or args[1] == "command" then
+                actions = actions + 1
+                eq(args[1], "window"); eq(args[2], "move-to-workspace")
+                eq(args[3], "ow_source"); eq(args[4], "12")
+            end
+        end
+        eq(actions, 1); eq(#e.alerts, 0)
+        assert(instance:diagnostics().metrics.moveMs); instance:stop()
+    end
+end)
+test("a lost focus before the move leaves all windows alone", function()
     local e, instance = app()
     instance:toggle(); e:flush()
-    e.chooser:select(2); eq(instance.ui.moving, true)
-    instance:toggle(); eq(e.chooser.visible, false)
-    e:flush(); eq(#e:moves(), 1); eq(instance.ui.moving, false)
-    assert(instance:diagnostics().metrics.moveMs); instance:stop()
+    local ui = e.chooser
+    ui:selectedRow(2); commandKey(ui, 36)
+    e.nativeId = nil
+    e:flush()
+    for _, args in ipairs(e.calls) do assert(args[1] ~= "window" and args[1] ~= "command") end
+    eq(#e.alerts, 0); instance:stop()
 end)
 test("cold loading row cannot move a column", function()
     local e, instance = app()
@@ -316,7 +346,8 @@ test("switch panel opens without a focused window and never captures or moves a 
     e.calls = {}
     instance:toggleSwitch(); e:flush()
     eq(e.chooser.visible, true)
-    eq(e.chooser.placeholderKey, "switchPlaceholder")
+    commandKey(e.chooser, 36); commandKey(e.chooser, 18)
+    eq(e.chooser.visible, true); eq(e.chooser.pendingNumber, ""); eq(#e.alerts, 0)
     e.chooser:query("12"):select(1); e:flush()
     eq(#e:moves(), 1)
     eq(e:moves()[1][2], "switch-workspace")
@@ -338,13 +369,13 @@ test("switch resolves the selected identity against fresh workspace numbers", fu
     api:switch("deleted", function(ok, err) result = ok; assert(err) end); e:flush()
     eq(result, nil); eq(#e:moves(), 0)
 end)
-test("panel shortcuts change modes and repeated switch shortcut closes the panel", function()
+test("both shortcuts toggle the same panel", function()
     local e, instance = app()
     instance:toggle(); e:flush()
     instance:toggleSwitch(); e:flush()
-    eq(e.chooser.visible, true); eq(instance.ui.mode, "switch")
+    eq(e.chooser.visible, false)
     instance:toggleSwitch(); e:flush()
-    eq(e.chooser.visible, false); eq(#e:moves(), 0)
+    eq(e.chooser.visible, true); eq(#e:moves(), 0)
     instance:stop()
 end)
 
@@ -438,11 +469,12 @@ test("shortcuts expand to three letters above 676 targets", function()
     extra:selectedRow(677); press(36)
     eq(choice().workspaceId, "ws677")
 end)
-test("move panel retains typing search and Command-number selection", function()
-    local _, ui, key, selected = picker(3, "move")
-    eq(hasText(ui, "⌘1"), true)
-    key(0, {}, "Workspace"); eq(ui:query(), "Workspace")
-    key(19, { cmd = true }, "2"); eq(selected().workspaceId, "ws2")
+test("Command number keeps move intent through the numeric timeout", function()
+    local _, ui, key, selected = picker(12)
+    ui.sourceWindow = ui.items[3].windows[1]
+    key(18, { cmd = true })
+    ui.numberTimer.callback()
+    eq(selected().workspaceId, "ws1"); eq(selected().moveWindow, ui.sourceWindow)
 end)
 
 test("switch keyboard selection dispatches a workspace switch and reopening resets input", function()
@@ -459,9 +491,9 @@ test("switch keyboard selection dispatches a workspace switch and reopening rese
     instance:toggleSwitch(); e:flush(); press(44)
     eq(ui.searching, false)
     instance:toggle(); e:flush()
-    eq(ui.mode, "move"); eq(ui.searching, false); eq(ui.shortcutCount, 0)
+    eq(ui.visible, false)
     instance:toggleSwitch(); e:flush()
-    eq(ui.mode, "switch"); eq(ui.searching, false); eq(ui.pendingPrefix, "")
+    eq(ui.visible, true); eq(ui.pendingPrefix, "")
     instance:stop()
 end)
 
@@ -546,6 +578,71 @@ local function previewRows(ui, items, count)
     end
     ui:choices(items)
 end
+test("Command hides badges, moves the insertion line across rows and cycles through every gap", function()
+    local _, ui, key, selected, items = picker(3)
+    previewRows(ui, items, 4)
+    for _, item in ipairs(items) do
+        item.layout = "niri"
+        for j, window in ipairs(item.windows) do window.columnIndex, window.mode = j, "tiling" end
+    end
+    items[2].windows[2].columnIndex = 1
+    items[3].windows = {}
+    ui.sourceWindow = items[1].windows[1]
+    ui:choices(items)
+    local function marker()
+        for _, el in ipairs(ui.canvas.elements) do
+            if el.action == "fill" and el.frame.w == 2 and el.fillColor.white == 1 then return el.frame end
+        end
+    end
+    local function hasBadge()
+        for _, el in ipairs(ui.canvas.elements) do
+            if type(el.text) == "string" and el.text:match("^[A-Z]$") then return true end
+        end
+        return false
+    end
+    local cmd = { cmd = true }
+    key(55, cmd, "", 12)
+    eq(hasBadge(), false); eq(marker().h, 81)
+    key(125, cmd)
+    eq(marker().y, ui.hitRows[2].top + 6 + 4.5)
+    local arrowFlags = { cmd = true, fn = true }
+    local lastX = marker().x
+    key(124, arrowFlags); eq(ui.beforeWindowId, "2:1"); assert(marker().x < lastX)
+    key(123, arrowFlags); eq(ui.beforeWindowId, nil); eq(marker().x, lastX)
+    key(125, cmd); eq(marker().y, ui.hitRows[3].top + 6 + 4.5)
+    key(55, {}, "", 12); eq(marker(), nil); eq(hasBadge(), true)
+    key(55, cmd, "", 12); key(126, cmd); key(124, cmd); key(124, cmd)
+    key(36, cmd)
+    eq(selected().placement.before, "2:2"); eq(selected().placement.inside, true)
+end)
+
+test("position resolves against live column indexes after the window changes workspace", function()
+    local e, api, source = cli()
+    local windows = e.records.windows.windows
+    windows[2].workspace.id, windows[2].columnIndex = "uuid-dest", 1
+    local ok
+    api:moveWindow(source, "uuid-dest", function(value) ok = value end, { before = "ow_second" })
+    e:step(); e:step(); e:step()
+    windows[1].workspace.id, windows[1].columnIndex = "uuid-dest", 2
+    e:flush()
+    eq(ok, true)
+    local command = e.calls[#e.calls]
+    eq(command[2], "move-column-to-index"); eq(command[3], "ow_source"); eq(command[4], "1")
+end)
+
+test("insertion inside a column gathers its members in preview order", function()
+    local e, api, source = cli()
+    local windows = e.records.windows.windows
+    windows[2].workspace.id = "uuid-dest"
+    windows[3] = F.copy(windows[2]); windows[3].id, windows[3].windowId = "third", 300
+    api:moveWindow(source, "uuid-dest", function(ok) eq(ok, true) end, { before = "third", inside = true })
+    e:step(); e:step(); e:step()
+    windows[1].isFocused, windows[3].isFocused = false, true
+    e:flush()
+    local command = e.calls[#e.calls]
+    eq(table.concat(command, " ", 1, 7), "window gather --from all ow_second ow_source third")
+end)
+
 local function scrollPreview(ui, hit, xDelta, yDelta, shift, x)
     local properties = { [1] = yDelta or 0, [2] = xDelta or 0 }
     return ui.tap.callback({ getType = function() return 22 end,
@@ -618,8 +715,12 @@ test("refresh captures only new window identities and retains snapshots on panel
     items[1].windows[2] = { id = "added", windowId = 500 }
     ui:choices(items); e:flushPreviews(); eq(#e.captures, 3); eq(e.captures[3], 500)
     items[1].windows = {}; ui:choices(items); e:flushPreviews(); eq(#e.captures, 3)
+    local width, height = ui.frame.w, ui.frame.h
+    local previewLeft = ui.hitRows[2].previews[1].left
     ui:begin("move"):choices(items):show()
-    assert(next(ui.previews.images)); eq(ui.frame.w, 1440 * require("config").width / 100)
+    assert(next(ui.previews.images)); eq(ui.frame.w, width); eq(ui.frame.h, height)
+    eq(ui.hitRows[2].previews[1].left, previewLeft)
+    for _, element in ipairs(ui.canvas.elements) do assert(element.action ~= "stroke") end
 end)
 test("a switch opened during an icon refresh receives a follow-up window refresh", function()
     local e, instance = app()
@@ -1089,16 +1190,20 @@ test("display names appear only with multiple connected displays", function()
     ui:show(); eq(hasText(ui, "Display"), true)
 end)
 
-test("switch rows show only numbers and empty rows show gray placeholders without borders", function()
+test("both panels show workspace names after numbers", function()
     local e, instance = app()
-    instance:toggleSwitch(); e:flush()
-    local ui = instance.ui.chooser
-    for _, choice in ipairs(ui.items) do
-        eq(choice.text, tostring(choice.number))
-        eq(hasText(ui, choice.text), true)
-        assert(not choice.text:find("●", 1, true))
+    e.records.workspaces.workspaces[1].displayName = "12"
+    for _, toggle in ipairs({ instance.toggle, instance.toggleSwitch }) do
+        toggle(instance); e:flush()
+        local ui = instance.ui.chooser
+        eq(ui.items[1].text, "1 — Разработка 🚀"); eq(hasText(ui, ui.items[1].text), true)
+        eq(ui.items[2].text, "12"); eq(hasText(ui, "12"), true)
+        ui:cancel()
     end
     instance:stop()
+end)
+
+test("empty rows show gray placeholders without borders", function()
     local _, panel, _, _, items = picker(2)
     items[1].windows = {}; panel:choices(items)
     local empty = panel.hitRows[1]
@@ -1192,7 +1297,14 @@ test("switch opening selects the focused native window on warm and cold opens", 
         eq(ui:selectedRowContents().windows[ui.windowIndex].windowId, 102)
         ui:moveWindow(-1); instance.ui:refresh(); e:flush()
         eq(ui:selectedRowContents().windows[ui.windowIndex].windowId, 101)
-        instance:stop()
+        local colored = 0
+        for _, element in ipairs(ui.canvas.elements) do
+            if element.action == "stroke" and element.strokeColor.red then
+                colored = colored + 1
+                eq(element.frame.x, ui.hitRows[1].previews[2].left + 1)
+            end
+        end
+        eq(colored, 1); instance:stop()
     end
 end)
 
