@@ -11,7 +11,10 @@ function M.envelope(kind, payload)
 end
 M.capabilities = {
     appVersion = "0.7.6", protocolVersion = 19,
-    commands = { { name = "move-column-to-workspace", arguments = { { kind = "workspace-number" } } } },
+    commands = {
+        { name = "move-column-to-workspace", arguments = { { kind = "workspace-number" } } },
+        { name = "switch-workspace", arguments = { { kind = "workspace-number" } } },
+    },
     windowActions = { { name = "focus", path = "window focus <opaque-id>" } },
     queries = { { name = "windows" }, { name = "workspaces" }, { name = "workspace-bar" }, { name = "focused-window" } },
 }

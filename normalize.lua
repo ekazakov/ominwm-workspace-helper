@@ -127,22 +127,34 @@ function M.column(payload, source)
 end
 
 function M.capabilities(payload)
-    local protocols = { ["0.7.6"] = 19, ["0.8.0"] = 22 }
-    assert(protocols[payload.appVersion] and protocols[payload.appVersion] == payload.protocolVersion,
-        "Supported OmniWM versions: 0.7.6 / protocol 19, 0.8.0 / protocol 22; received "
-            .. tostring(payload.appVersion) .. " / protocol " .. tostring(payload.protocolVersion))
-    local move, focus, queries = false, false, {}
-    for _, cmd in ipairs(object(payload.commands, "command registry")) do
-        if cmd.name == "move-column-to-workspace" then
-            move = cmd.arguments and cmd.arguments[1] and cmd.arguments[1].kind == "workspace-number"
+    local function named(entries, name)
+        for _, entry in ipairs(entries) do
+            if entry.name == name then return entry end
         end
     end
-    for _, action in ipairs(object(payload.windowActions, "window actions")) do
-        if action.name == "focus" and action.path == "window focus <opaque-id>" then focus = true end
+    local function requireFeature(value, feature)
+        assert(value, "Required OmniWM capability unavailable: " .. feature)
     end
-    for _, query in ipairs(object(payload.queries, "query registry")) do queries[query.name] = true end
-    assert(move and focus and queries.windows and queries.workspaces and queries["workspace-bar"]
-        and queries["focused-window"], "Required OmniWM commands/queries are unavailable")
+    local commands = object(payload.commands, "command registry")
+    for _, name in ipairs({ "switch-workspace", "move-column-to-workspace" }) do
+        local command = named(commands, name)
+        local args = command and command.arguments
+        requireFeature(args and #args == 1 and args[1].kind == "workspace-number",
+            "command " .. name .. " <workspace-number>")
+    end
+    local focus = named(object(payload.windowActions, "window actions"), "focus")
+    local args = focus and focus.arguments
+    requireFeature(focus and ((args and #args == 1 and args[1] == "opaque-id")
+        or (not args and focus.path == "window focus <opaque-id>")), "window focus <opaque-id>")
+
+    local queries = object(payload.queries, "query registry")
+    for _, name in ipairs({ "workspaces", "windows", "focused-window" }) do
+        requireFeature(named(queries, name), "query " .. name)
+    end
+    local windows = named(queries, "windows")
+    if windows.selectors then
+        requireFeature(named(windows.selectors, "workspace"), "query windows --workspace")
+    end
     return true
 end
 

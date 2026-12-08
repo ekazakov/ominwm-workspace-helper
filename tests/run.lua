@@ -58,17 +58,29 @@ test("missing bundles remain neutral distinct apps", function()
     } })
     eq(#rows[1].apps, 2); eq(rows[1].apps[1].bundleId, nil)
 end)
-test("version and numeric command contract are gated", function()
-    eq(N.capabilities(F.capabilities), true)
-    local caps = F.copy(F.capabilities); caps.appVersion = "0.8.0"
-    caps.protocolVersion = 22
+test("compatible features work with unknown or absent version and without workspace-bar", function()
+    local caps = F.copy(F.capabilities)
+    caps.appVersion, caps.protocolVersion = "1.5.0", 99
+    table.remove(caps.queries, 3)
     eq(N.capabilities(caps), true)
-    caps.protocolVersion = 19
-    rejects(function() N.capabilities(caps) end, "Supported OmniWM version")
-    caps.appVersion = "0.9.0"
-    rejects(function() N.capabilities(caps) end, "Supported OmniWM version")
-    caps = F.copy(F.capabilities); caps.commands[1].arguments[1].kind = "string"
-    rejects(function() N.capabilities(caps) end, "Required OmniWM")
+    caps.appVersion, caps.protocolVersion = nil, nil
+    caps.windowActions[1] = { name = "focus", arguments = { "opaque-id" } }
+    eq(N.capabilities(caps), true)
+end)
+test("incompatible commands, actions and queries identify the missing feature", function()
+    for i, command in ipairs(F.capabilities.commands) do
+        local caps = F.copy(F.capabilities)
+        caps.commands[i].arguments[1].kind = "string"
+        rejects(function() N.capabilities(caps) end, command.name:gsub("%-", "%%-"))
+    end
+    local caps = F.copy(F.capabilities)
+    caps.windowActions[1].arguments = { "number" }
+    rejects(function() N.capabilities(caps) end, "window focus")
+    caps = F.copy(F.capabilities)
+    caps.queries[1].selectors = {}
+    rejects(function() N.capabilities(caps) end, "query windows %-%-workspace")
+    table.remove(caps.queries, 1)
+    rejects(function() N.capabilities(caps) end, "query windows")
 end)
 test("source rejects missing focus, floating windows and missing column data", function()
     rejects(function() N.focused({}) end, "no managed window")
